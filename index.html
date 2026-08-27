@@ -1,0 +1,857 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Palyaço Koşusu</title>
+<style>
+  :root{
+    --ink:#0b0e1a; --surface:#141a2e; --line:#242c47;
+    --text:#e9ecf6; --muted:#8a93b0;
+    --cherry:#ff4d6d; --sun:#ffc145; --mint:#4ade9b;
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%;overscroll-behavior:none}
+  body{
+    margin:0;padding:20px 16px;min-height:100%;
+    background:radial-gradient(900px 500px at 50% 0%, #1b2340 0%, transparent 70%), var(--ink);
+    color:var(--text);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,Helvetica,Arial,sans-serif;
+    display:flex;flex-direction:column;align-items:center;gap:14px;
+    -webkit-tap-highlight-color:transparent;
+  }
+  header{width:min(960px,100%);display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap}
+  h1{margin:0;font-size:clamp(17px,4.4vw,26px);font-weight:650;letter-spacing:-0.02em}
+  h1 span{color:var(--cherry)}
+  .alt{font-size:13px;color:var(--muted)}
+  .stage{
+    width:min(960px,100%);border-radius:18px;background:var(--surface);
+    border:1px solid var(--line);box-shadow:0 24px 60px -20px #000000cc;overflow:hidden;
+  }
+  canvas{display:block;touch-action:none;user-select:none}
+  .bar{
+    width:min(960px,100%);display:flex;flex-wrap:wrap;gap:8px 18px;
+    align-items:center;justify-content:space-between;font-size:13px;color:var(--muted);
+  }
+  .keys{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center}
+  kbd{
+    font-family:inherit;font-size:11px;font-weight:600;color:var(--text);
+    background:#1d2440;border:1px solid var(--line);border-bottom-width:2px;
+    border-radius:6px;padding:3px 7px;margin-right:4px;
+  }
+  button{
+    font:inherit;font-size:12px;font-weight:600;cursor:pointer;color:var(--text);
+    background:#1d2440;border:1px solid var(--line);border-radius:999px;padding:9px 15px;
+  }
+  button:active{background:#252d4f}
+  button:focus-visible{outline:2px solid var(--mint);outline-offset:2px}
+  .dokunmatik{display:none}
+  @media (max-width:719px){
+    body{padding:12px 10px;gap:10px}
+    header{gap:2px}
+    .alt{font-size:12px}
+    .klavye{display:none}
+    .dokunmatik{display:inline}
+    .bar{justify-content:center;font-size:12px;text-align:center}
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Palyaço Koşusu <span>·</span> Timeline</h1>
+  <div class="alt">5 bölüm, 5 meme, 5 boss</div>
+</header>
+
+<div class="stage"><canvas id="oyun"></canvas></div>
+
+<div class="bar">
+  <div class="keys">
+    <span class="klavye"><kbd>Boşluk</kbd>zıpla (basılı tut, daha yükseğe)</span>
+    <span class="klavye"><kbd>↓</kbd>eğil</span>
+    <span class="klavye"><kbd>P</kbd>duraklat</span>
+    <span class="klavye"><kbd>R</kbd>baştan</span>
+    <span class="dokunmatik">Sağ yarıya dokun: zıpla · Sol yarıyı basılı tut: eğil</span>
+  </div>
+  <button id="sesBtn">Ses açık</button>
+</div>
+
+<script>
+(function(){
+"use strict";
+
+const cv = document.getElementById("oyun");
+const ctx = cv.getContext("2d");
+const sahne = document.querySelector(".stage");
+
+/* ============ düzen: ekrana göre dünya ölçüsü ============ */
+let W = 960, H = 340, YER = 268, mobil = false;
+
+function duzen(){
+  mobil = window.innerWidth < 720;
+  W = mobil ? 560 : 960;
+  H = mobil ? 430 : 340;
+  YER = mobil ? 334 : 268;
+
+  const gen = sahne.clientWidth;
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  cv.width = Math.round(W*dpr);
+  cv.height = Math.round(H*dpr);
+  cv.style.width = gen + "px";
+  cv.style.height = Math.round(gen * H / W) + "px";
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+
+  P.x = Math.round(W * 0.14);
+  if(S.isiklar){
+    S.isiklar = [];
+    const n = mobil ? 16 : 26;
+    for(let i=0;i<n;i++) S.isiklar.push({ x:(i/(n-1))*W, f:Math.random()*6.28 });
+  }
+}
+let dz = null;
+window.addEventListener("resize", function(){ clearTimeout(dz); dz = setTimeout(duzen, 120); });
+window.addEventListener("orientationchange", function(){ setTimeout(duzen, 220); });
+
+/* ============ fizik ============ */
+const GRAV = 0.68, ZIPLA = -13.4, KESME = 0.42, COYOTE = 9, TAMPON = 12;
+
+const sesBtn = document.getElementById("sesBtn");
+let sesAcik = true;
+
+/* ============ memeler ============ */
+const BOSSLAR = [
+  { ad:"Beyin Bedava Abisi", renk:"#8b5cf6", ton:0.75,
+    replik:"Baktım evde, baktım sadece. Attım hafızaya. Beyin bedava, bedava ya! Taşıyorum, niye hamallık yapayım. Karşıma çıktı, hepsini yaptım. Bu kadar.",
+    yenik:"On numara, evet. Geçmiş olsun, teşekkür ederim." },
+
+  { ad:"Her Yer Her Yerde", renk:"#ff4d6d", ton:1.45,
+    replik:"Sabahtan beri topluyorum bu evi, bir şey değiştiği yok. Sen de tutmuş oradan oraya dağıtıyorsun. Bak sana söylüyorum: her yer her yerde!",
+    yenik:"Tamam, toplandı. Ama yarın yine her yer her yerde olacak." },
+
+  { ad:"Ne Tıkırtı Var Ne Sıkırtı", renk:"#4ade9b", ton:0.55,
+    replik:"Gece boyu kulağımız kapıdaydı, hiçbir ses duymadık. Ne tıkırtı var, ne sıkırtı var! Al bu da komşum, istersen ona da sor, o da aynısını söyler.",
+    yenik:"Tamam işte, sustum. Ne tıkırtı kaldı, ne sıkırtı." },
+
+  { ad:"Okuyom Ben Ya", renk:"#ffc145", ton:1.0,
+    replik:"Ben burada sabahtan beri okuyom ya, sen ne diyon bana? Okuyom ben ya! Sen yetkili bi abiye benziyon, kalk git yetkiliye sor bunu!",
+    yenik:"Hadi hayırlı işler, ben okumaya döndüm." },
+
+  { ad:"Kaynak Canavarı", renk:"#38bdf8", ton:1.15,
+    replik:"Kaynak? Kaynak nerede kardeşim? Ekran görüntüsü olmadan ben buna inanmam. Alıntılıyorum bunu, herkes görsün, sonra da profilime sabitliyorum.",
+    yenik:"Kaynağı buldum, alıntıyı sildim. Rezil oldum, kapatıyorum." }
+];
+
+const TWEETLER = [
+  "her yer her yerde","beyin bedava, bedava ya","attım hafızaya","on numara, evet",
+  "okuyom ben ya","ne tıkırtı var ne sıkırtı var","al bu da komşum","sen yetkili bi abiye benziyon",
+  "hadi hayırlı işler","nörüyon, nettun, naban","oha falan oldum yani","yok artık daha neler",
+  "kaynak? kaynak istiyorum","bunun ekran görüntüsünü aldım","geçmiş olsun, teşekkür ederim",
+  "gündeme bak gündeme","twitter'ı kapatıp uyuyacağım"
+];
+const ETIKET = ["RT","alıntı","kaynak?","thread","flood","gündem","fav","oha","hafıza","tıkırtı"];
+
+/* meme cümlesini mermilik kelimelere ayır */
+function kelimeler(metin){
+  return metin
+    .replace(/[.!?,:;]/g, " ")
+    .split(/\s+/)
+    .filter(function(k){ return k.length >= 3; });
+}
+
+/* ============ ses ============ */
+let audioCtx = null;
+function ac(){ if(!audioCtx){ try{ audioCtx = new (window.AudioContext||window.webkitAudioContext)(); }catch(e){} } return audioCtx; }
+function bip(f,s,t,v){
+  if(!sesAcik) return;
+  const a = ac(); if(!a) return;
+  const o = a.createOscillator(), g = a.createGain();
+  o.type = t||"sine"; o.frequency.value = f;
+  g.gain.setValueAtTime(v||0.05, a.currentTime);
+  g.gain.exponentialRampToValueAtTime(0.0001, a.currentTime+(s||0.12));
+  o.connect(g); g.connect(a.destination);
+  o.start(); o.stop(a.currentTime+(s||0.12));
+}
+let sesler = [];
+function seslerYukle(){ try{ sesler = window.speechSynthesis.getVoices()||[]; }catch(e){ sesler=[]; } }
+if(window.speechSynthesis){ seslerYukle(); window.speechSynthesis.onvoiceschanged = seslerYukle; }
+
+let konusuyor = false, konusmaBitis = 0;
+function soyle(metin, ton, hiz){
+  konusuyor = true;
+  konusmaBitis = performance.now() + Math.max(1600, metin.length*72);
+  if(!sesAcik || !window.speechSynthesis) return;
+  try{
+    window.speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(metin);
+    u.lang = "tr-TR";
+    const tr = sesler.find(function(v){ return (v.lang||"").toLowerCase().indexOf("tr")===0; });
+    if(tr) u.voice = tr;
+    u.pitch = ton||1; u.rate = hiz||1;
+    u.onend = function(){ konusuyor = false; };
+    window.speechSynthesis.speak(u);
+  }catch(e){}
+}
+function konusmaDur(){ konusuyor = false; try{ window.speechSynthesis.cancel(); }catch(e){} }
+sesBtn.addEventListener("click", function(){
+  sesAcik = !sesAcik;
+  sesBtn.textContent = sesAcik ? "Ses açık" : "Ses kapalı";
+  if(!sesAcik) konusmaDur();
+  sesBtn.blur();
+});
+
+/* ============ oyuncu ============ */
+const P = {
+  x:130, y:0, w:44, h:62, egikH:38,
+  vy:0, egik:false, yerde:true,
+  adim:0, coyote:0, tampon:0, dokunulmaz:0, ezil:0
+};
+let S = {}, enIyi = 0;
+
+function sifirla(){
+  konusmaDur();
+  S = {
+    mod:"menu", duraklat:false,
+    bolum:1, can:4, skor:0, hiz:(mobil?3.8:5.4),
+    engeller:[], mermiler:[], isiklar:[], tozlar:[], yazilar:[],
+    zaman:0, spawn:70, hedef:530,
+    boss:null, bossCan:0, bossMax:0, bossX:W+140, bossTimer:0,
+    kelimeler:[], sirada:0, toplanan:[],
+    balon:"", not:"", notT:0, sarsinti:0, flash:0
+  };
+  P.y = YER-P.h; P.vy = 0; P.egik = false; P.yerde = true;
+  P.dokunulmaz = 0; P.coyote = 0; P.tampon = 0; P.ezil = 0;
+  const n = mobil ? 16 : 26;
+  for(let i=0;i<n;i++) S.isiklar.push({ x:(i/(n-1))*W, f:Math.random()*6.28 });
+  for(let i=0;i<(mobil?18:30);i++) S.tozlar.push({ x:Math.random()*W, y:Math.random()*YER, s:0.2+Math.random()*0.6, r:1+Math.random()*2 });
+}
+
+/* ============ yardımcılar ============ */
+function rk(x,y,w,h,r){
+  ctx.beginPath();
+  if(!(w > 0) || !(h > 0)) return;
+  r = Math.max(0, Math.min(r, w/2, h/2));
+  ctx.moveTo(x+r,y);
+  ctx.arcTo(x+w,y,x+w,y+h,r);
+  ctx.arcTo(x+w,y+h,x,y+h,r);
+  ctx.arcTo(x,y+h,x,y,r);
+  ctx.arcTo(x,y,x+w,y,r);
+  ctx.closePath();
+}
+function sar(metin, en){
+  const k = metin.split(" "), out = []; let s = "";
+  for(let i=0;i<k.length;i++){
+    const d = s ? s+" "+k[i] : k[i];
+    if(ctx.measureText(d).width > en && s){ out.push(s); s = k[i]; } else s = d;
+  }
+  if(s) out.push(s);
+  return out;
+}
+function sf(px){ return mobil ? Math.round(px*1.05) : px; }   // mobilde biraz iri tipografi
+function kesisti(a,b){ return a.x < b.x+b.w && a.x+a.w > b.x && a.y < b.y+b.h && a.y+a.h > b.y; }
+function oyuncuKutu(){
+  const h = P.egik ? P.egikH : P.h;
+  return { x:P.x+13, y:P.y+9, w:P.w-26, h:h-13 };
+}
+function engelKutu(o){
+  if(o.tip === "kutu") return { x:o.x+4, y:o.y+5, w:o.w-8, h:o.h-6 };
+  return { x:o.x+8, y:o.y+7, w:o.w-16, h:o.h-13 };
+}
+function mermiKutu(m){ return { x:m.x+12, y:m.y+8, w:m.w-24, h:m.h-16 }; }
+
+/* ============ giriş ============ */
+let ziplaBasili = false, ziplaId = null, egilId = null;
+function ziplaIste(){
+  if(S.mod === "menu"){ S.mod = "kos"; bolumKarti(); return; }
+  if(S.mod === "oyunBitti" || S.mod === "kazandi"){ sifirla(); S.mod = "kos"; bolumKarti(); return; }
+  P.tampon = TAMPON;
+}
+function ziplaBirak(){ ziplaBasili = false; if(P.vy < 0) P.vy *= KESME; }
+function egilBasla(){ P.egik = true; if(!P.yerde) P.vy += 3.2; }
+function egilBitir(){ P.egik = false; }
+
+document.addEventListener("keydown", function(e){
+  const k = e.code;
+  if(k==="Space"||k==="ArrowUp"||k==="KeyW"){ e.preventDefault(); if(!ziplaBasili){ ziplaBasili = true; ziplaIste(); } }
+  else if(k==="ArrowDown"||k==="KeyS"){ e.preventDefault(); egilBasla(); }
+  else if(k==="KeyP"){ if(S.mod==="kos"||S.mod==="boss") S.duraklat = !S.duraklat; }
+  else if(k==="KeyR"){ sifirla(); }
+});
+document.addEventListener("keyup", function(e){
+  const k = e.code;
+  if(k==="Space"||k==="ArrowUp"||k==="KeyW") ziplaBirak();
+  if(k==="ArrowDown"||k==="KeyS") egilBitir();
+});
+
+/* dokunmatik: sağ yarı zıpla, sol yarı eğil, ikisi aynı anda çalışır */
+function yatay(t){ const r = cv.getBoundingClientRect(); return (t.clientX - r.left) / r.width; }
+cv.addEventListener("touchstart", function(e){
+  e.preventDefault();
+  for(let i=0;i<e.changedTouches.length;i++){
+    const t = e.changedTouches[i];
+    if(yatay(t) > 0.5){ ziplaId = t.identifier; ziplaBasili = true; ziplaIste(); }
+    else { egilId = t.identifier; egilBasla(); }
+  }
+}, {passive:false});
+function dokunBitti(e){
+  e.preventDefault();
+  for(let i=0;i<e.changedTouches.length;i++){
+    const t = e.changedTouches[i];
+    if(t.identifier === ziplaId){ ziplaId = null; ziplaBirak(); }
+    if(t.identifier === egilId){ egilId = null; egilBitir(); }
+  }
+}
+cv.addEventListener("touchend", dokunBitti, {passive:false});
+cv.addEventListener("touchcancel", dokunBitti, {passive:false});
+cv.addEventListener("mousedown", function(e){
+  if(yatay(e) > 0.5){ ziplaBasili = true; ziplaIste(); } else egilBasla();
+});
+cv.addEventListener("mouseup", function(){ ziplaBirak(); egilBitir(); });
+
+/* ============ akış ============ */
+function bolumKarti(){
+  S.not = "Bölüm " + S.bolum + " — " + BOSSLAR[S.bolum-1].ad;
+  S.notT = 150;
+}
+function bossBaslat(){
+  const b = BOSSLAR[S.bolum-1];
+  S.mod = "bossGiris"; S.boss = b; S.bossX = W+140;
+  S.kelimeler = kelimeler(b.replik);
+  S.sirada = 0; S.toplanan = [];
+  S.bossMax = Math.min(S.kelimeler.length, 6 + S.bolum);
+  S.bossCan = S.bossMax;
+  S.bossTimer = 0; S.engeller = []; S.balon = "";
+  bip(220,0.3,"triangle",0.05);
+}
+function bossYenildi(){
+  S.mod = "bolumBitti"; S.balon = S.boss.yenik;
+  soyle(S.boss.yenik, S.boss.ton, 0.95);
+  S.notT = 200; S.flash = 12; bip(880,0.2,"sine",0.06);
+}
+function sonrakiBolum(){
+  if(S.bolum >= BOSSLAR.length){
+    S.mod = "kazandi"; enIyi = Math.max(enIyi, Math.floor(S.skor));
+    soyle("Timeline temizlendi. Palyaço kazandı.", 1.1, 1);
+    return;
+  }
+  S.bolum++;
+  S.hiz = (mobil?3.8:5.4) + (S.bolum-1)*(mobil?0.42:0.55);
+  S.hedef = S.skor + 460 + S.bolum*70;
+  S.can = Math.min(4, S.can+1);
+  S.mod = "kos"; S.mermiler = []; S.balon = ""; S.toplanan = [];
+  bolumKarti();
+}
+function hasarAl(){
+  if(P.dokunulmaz > 0) return;
+  S.can--; P.dokunulmaz = 120; S.sarsinti = 12;
+  bip(140,0.25,"sawtooth",0.07);
+  if(S.can <= 0){
+    S.mod = "oyunBitti";
+    enIyi = Math.max(enIyi, Math.floor(S.skor));
+    konusmaDur(); soyle("Timeline seni yendi. Bir daha dene.", 0.9, 1);
+  }
+}
+
+/* ============ güncelle ============ */
+function guncelle(dt){
+  S.zaman += dt;
+  if(S.sarsinti>0) S.sarsinti -= dt;
+  if(S.flash>0) S.flash -= dt;
+  if(S.notT>0) S.notT -= dt;
+  if(P.dokunulmaz>0) P.dokunulmaz -= dt;
+  if(P.ezil>0) P.ezil -= dt;
+  if(konusuyor && performance.now() > konusmaBitis) konusuyor = false;
+
+  for(let i=0;i<S.isiklar.length;i++) S.isiklar[i].f += 0.03*dt;
+  for(let i=0;i<S.tozlar.length;i++){
+    const t = S.tozlar[i];
+    t.x -= (t.s + S.hiz*0.06)*dt;
+    if(t.x < -6){ t.x = W+6; t.y = Math.random()*YER; }
+  }
+  for(let i=S.yazilar.length-1;i>=0;i--){
+    const y = S.yazilar[i];
+    y.x -= S.hiz*0.3*dt; y.o -= 0.0035*dt;
+    if(y.x < -320 || y.o <= 0) S.yazilar.splice(i,1);
+  }
+
+  if(S.mod==="menu"||S.mod==="oyunBitti"||S.mod==="kazandi") return;
+
+  if(S.mod !== "bolumBitti"){
+    if(P.tampon > 0) P.tampon -= dt;
+    if(P.coyote > 0) P.coyote -= dt;
+    if(P.tampon > 0 && (P.yerde || P.coyote > 0)){
+      P.vy = ZIPLA; P.yerde = false; P.coyote = 0; P.tampon = 0; P.egik = false;
+      bip(520,0.09,"sine",0.045);
+    }
+    P.vy += GRAV*dt;
+    if(P.vy > 19) P.vy = 19;
+    P.y += P.vy*dt;
+    const taban = YER - (P.egik ? P.egikH : P.h);
+    if(P.yerde) P.y = taban;
+    if(P.y >= taban){
+      if(!P.yerde){ P.ezil = 9; bip(200,0.06,"sine",0.03); }
+      P.y = taban; P.vy = 0; P.yerde = true; P.coyote = COYOTE;
+    } else P.yerde = false;
+    P.adim += S.hiz*dt*0.5;
+  }
+
+  if(S.mod === "kos"){
+    S.skor += S.hiz*dt*0.12;
+    S.hiz += 0.00055*dt;
+    S.spawn -= dt;
+    if(S.spawn <= 0){
+      const enAzAralik = (mobil?155:210) + S.hiz*22;
+      const sonuncu = S.engeller.length ? S.engeller[S.engeller.length-1] : null;
+      if(sonuncu && (W + 30 - sonuncu.x) < enAzAralik){
+        S.spawn = 8;
+      } else {
+        S.spawn = Math.max(52, 118 - S.hiz*4) + Math.random()*55;
+        if(Math.random() < 0.64){
+          const gen = 26 + Math.round(Math.random()*2)*16;
+          const yuk = 40 + Math.random()*16;
+          S.engeller.push({ tip:"kutu", x:W+30, y:YER-yuk, w:gen, h:yuk, e:ETIKET[(Math.random()*ETIKET.length)|0] });
+        } else {
+          const yuksek = Math.random() < 0.5;
+          S.engeller.push({ tip:"kus", x:W+30, y: yuksek ? YER-74 : YER-48, w:44, h:30, k:Math.random()*6 });
+        }
+        if(Math.random() < 0.35){
+          S.yazilar.push({ x:W+40, y:70+Math.random()*(mobil?120:110), t:TWEETLER[(Math.random()*TWEETLER.length)|0], o:0.9 });
+        }
+      }
+    }
+    for(let i=S.engeller.length-1;i>=0;i--){
+      const o = S.engeller[i];
+      o.x -= S.hiz*dt;
+      if(o.tip==="kus") o.k += 0.2*dt;
+      if(o.x + o.w < -30){ S.engeller.splice(i,1); continue; }
+      if(kesisti(oyuncuKutu(), engelKutu(o))) hasarAl();
+    }
+    if(S.skor >= S.hedef) bossBaslat();
+  }
+  else if(S.mod === "bossGiris"){
+    S.bossX -= 6*dt;
+    const durak = W - (mobil ? 190 : 240);
+    if(S.bossX <= durak){
+      S.bossX = durak; S.mod = "boss"; S.bossTimer = 80;
+      S.balon = S.boss.replik;
+      soyle(S.boss.replik, S.boss.ton, 0.98);
+    }
+  }
+  else if(S.mod === "boss"){
+    S.skor += 0.35*dt;
+    S.bossTimer -= dt;
+    if(S.bossTimer <= 0){
+      S.bossTimer = Math.max(56, 104 - S.bolum*6) + Math.random()*26;
+      const alcak = Math.random() < 0.55;
+      const kelime = S.kelimeler.length ? S.kelimeler[S.sirada % S.kelimeler.length] : "RT";
+      S.sirada++;
+      ctx.font = "600 " + sf(14) + "px -apple-system,Segoe UI,Roboto,sans-serif";
+      const gen = Math.max(58, ctx.measureText(kelime).width + 34);
+      S.mermiler.push({
+        x:S.bossX-20, y: alcak ? YER-42 : YER-66,
+        w:gen, h:34,
+        s:(mobil?3.6:5.2) + S.bolum*(mobil?0.38:0.55) + Math.random()*0.8,
+        t:kelime, sayildi:false, sal:Math.random()*6.28
+      });
+      bip(330,0.07,"sine",0.035);
+    }
+    for(let i=S.mermiler.length-1;i>=0;i--){
+      const m = S.mermiler[i];
+      m.x -= m.s*dt; m.sal += 0.07*dt;
+      if(kesisti(oyuncuKutu(), mermiKutu(m))){ hasarAl(); S.mermiler.splice(i,1); continue; }
+      if(!m.sayildi && m.x + m.w < P.x){
+        m.sayildi = true; S.bossCan--; S.flash = 5;
+        S.toplanan.push(m.t);
+        bip(720,0.07,"sine",0.045);
+        if(S.bossCan <= 0) bossYenildi();
+      }
+      if(m.x + m.w < -60) S.mermiler.splice(i,1);
+    }
+  }
+  else if(S.mod === "bolumBitti"){
+    S.bossX += 3.6*dt;
+    for(let i=S.mermiler.length-1;i>=0;i--){
+      S.mermiler[i].x -= 10*dt;
+      if(S.mermiler[i].x < -100) S.mermiler.splice(i,1);
+    }
+    if(S.notT <= 0 && !konusuyor) sonrakiBolum();
+  }
+}
+
+/* ============ çizim ============ */
+function arkaPlan(){
+  const g = ctx.createLinearGradient(0,0,0,YER);
+  g.addColorStop(0,"#0d1226"); g.addColorStop(0.55,"#161d3a"); g.addColorStop(1,"#22284c");
+  ctx.fillStyle = g; ctx.fillRect(0,0,W,H);
+
+  ctx.fillStyle = "#1a2145";
+  for(let i=-1;i<Math.ceil(W/200)+2;i++){
+    const x = i*200 - ((S.zaman*S.hiz*0.06)%200);
+    ctx.beginPath(); ctx.moveTo(x,YER-14); ctx.lineTo(x+90,YER-96); ctx.lineTo(x+180,YER-14); ctx.closePath(); ctx.fill();
+  }
+  ctx.fillStyle = "#20284f";
+  for(let i=-1;i<Math.ceil(W/260)+2;i++){
+    const x = i*260 - ((S.zaman*S.hiz*0.13)%260);
+    ctx.beginPath(); ctx.moveTo(x,YER-8); ctx.lineTo(x+120,YER-62); ctx.lineTo(x+240,YER-8); ctx.closePath(); ctx.fill();
+  }
+
+  ctx.strokeStyle = "#2b3466"; ctx.lineWidth = 2;
+  ctx.beginPath();
+  for(let x=0;x<=W;x+=12) ctx.lineTo(x, 16 + Math.sin(x/150)*12);
+  ctx.stroke();
+  for(let i=0;i<S.isiklar.length;i++){
+    const l = S.isiklar[i];
+    const y = 16 + Math.sin(l.x/150)*12 + 8;
+    const p = 0.35 + Math.abs(Math.sin(l.f))*0.45;
+    ctx.globalAlpha = p;
+    ctx.fillStyle = i%3===0 ? "#ffc145" : (i%3===1 ? "#ff4d6d" : "#4ade9b");
+    ctx.beginPath(); ctx.arc(l.x, y, 3.2, 0, 7); ctx.fill();
+    ctx.globalAlpha = p*0.18;
+    ctx.beginPath(); ctx.arc(l.x, y, 9, 0, 7); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+
+  ctx.fillStyle = "#ffffff";
+  for(let i=0;i<S.tozlar.length;i++){
+    const t = S.tozlar[i];
+    ctx.globalAlpha = 0.07;
+    ctx.beginPath(); ctx.arc(t.x, t.y, t.r, 0, 7); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+
+  ctx.font = sf(13) + "px -apple-system,Segoe UI,Roboto,sans-serif";
+  for(let i=0;i<S.yazilar.length;i++){
+    const y = S.yazilar[i];
+    ctx.globalAlpha = Math.max(0,y.o)*0.4;
+    const w = ctx.measureText(y.t).width + 30;
+    ctx.fillStyle = "#ffffff10"; rk(y.x, y.y-17, w, 30, 15); ctx.fill();
+    ctx.fillStyle = "#aab3d6"; ctx.fillText(y.t, y.x+15, y.y+2);
+  }
+  ctx.globalAlpha = 1;
+}
+
+function zemin(){
+  const g = ctx.createLinearGradient(0,YER,0,H);
+  g.addColorStop(0,"#2a3160"); g.addColorStop(1,"#141a33");
+  ctx.fillStyle = g; ctx.fillRect(0,YER,W,H-YER);
+  ctx.fillStyle = "#3a4480"; ctx.fillRect(0,YER,W,2);
+  ctx.fillStyle = "#ffffff14";
+  const kay = (S.zaman*S.hiz)%80;
+  for(let x=-kay; x<W; x+=80) ctx.fillRect(x, YER+16, 42, 3);
+  ctx.fillStyle = "#ffffff0a";
+  const kay2 = (S.zaman*S.hiz*0.6)%120;
+  for(let x=-kay2; x<W; x+=120) ctx.fillRect(x, YER+38, 60, 3);
+}
+
+function palyaco(){
+  if(P.dokunulmaz>0 && Math.floor(S.zaman/4)%2===0) return;
+  const egik = P.egik && P.yerde;
+  const h = egik ? P.egikH : P.h;
+  const sal = Math.sin(P.adim*0.3);
+  const havada = !P.yerde;
+
+  let sx = 1, sy = 1;
+  if(P.ezil>0){ sx = 1.12; sy = 0.88; }
+  else if(havada){ sy = 1 + Math.max(-0.06, Math.min(0.09, -P.vy*0.008)); sx = 2-sy; }
+
+  const yukseklik = (YER-h) - P.y;
+  ctx.globalAlpha = Math.max(0.08, 0.26 - yukseklik*0.0016);
+  ctx.fillStyle = "#000";
+  ctx.beginPath(); ctx.ellipse(P.x+P.w/2, YER+3, 22 - yukseklik*0.05, 5, 0, 0, 7); ctx.fill();
+  ctx.globalAlpha = 1;
+
+  ctx.save();
+  ctx.translate(P.x + P.w/2, P.y + h);
+  ctx.scale(sx, sy);
+  ctx.translate(-P.w/2, -h);
+
+  const govdeUst = egik ? 12 : 27;
+  const govdeGen = egik ? 30 : 26;
+  const govdeYuk = Math.max(10, h - govdeUst - (egik ? 12 : 16));
+  const govdeX = egik ? 7 : 9;
+  const kafaY = egik ? 11 : 15;
+  const kafaX = egik ? 28 : 22;
+
+  ctx.fillStyle = "#ffc145";
+  if(P.yerde && !egik){
+    rk(2 + sal*7, h-11, 20, 11, 5.5); ctx.fill();
+    rk(22 - sal*7, h-11, 20, 11, 5.5); ctx.fill();
+  } else {
+    ctx.save(); ctx.translate(4, h-12); ctx.rotate(-0.35); rk(0,0,20,11,5.5); ctx.fill(); ctx.restore();
+    ctx.save(); ctx.translate(24, h-16); ctx.rotate(0.3); rk(0,0,20,11,5.5); ctx.fill(); ctx.restore();
+  }
+
+  ctx.strokeStyle = "#ff4d6d"; ctx.lineWidth = 7; ctx.lineCap = "round";
+  if(!egik){
+    ctx.beginPath(); ctx.moveTo(17,h-22); ctx.lineTo(11 + (P.yerde? sal*7:2), h-11); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(27,h-22); ctx.lineTo(31 - (P.yerde? sal*7:-2), h-13); ctx.stroke();
+  }
+
+  ctx.fillStyle = "#ff4d6d";
+  rk(govdeX, govdeUst, govdeGen, govdeYuk, 11); ctx.fill();
+  ctx.fillStyle = "#f5f1e8";
+  rk(govdeX+6, govdeUst+4, govdeGen-12, govdeYuk-(egik?5:10), 6); ctx.fill();
+  ctx.fillStyle = "#4ade9b";
+  ctx.beginPath(); ctx.arc(22, govdeUst+9, 2.2, 0, 7); ctx.fill();
+  if(!egik){ ctx.beginPath(); ctx.arc(22, govdeUst+17, 2.2, 0, 7); ctx.fill(); }
+
+  ctx.strokeStyle = "#ff4d6d"; ctx.lineWidth = 6.5;
+  ctx.beginPath(); ctx.moveTo(11, govdeUst+9); ctx.lineTo(egik ? -1 : 4-sal*6, govdeUst+(egik?11:19)); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(33, govdeUst+9); ctx.lineTo(egik ? 45 : 40+sal*6, govdeUst+(egik?9:17)); ctx.stroke();
+  ctx.fillStyle = "#f5f1e8";
+  ctx.beginPath(); ctx.arc(egik?-1:4-sal*6, govdeUst+(egik?11:19), 4, 0, 7); ctx.fill();
+  ctx.beginPath(); ctx.arc(egik?45:40+sal*6, govdeUst+(egik?9:17), 4, 0, 7); ctx.fill();
+
+  ctx.fillStyle = "#4ade9b";
+  rk(govdeX, govdeUst-4, govdeGen, 8, 4); ctx.fill();
+
+  ctx.fillStyle = "#ff7a5c";
+  rk(kafaX-19, kafaY-6, 11, 15, 5.5); ctx.fill();
+  rk(kafaX+8, kafaY-6, 11, 15, 5.5); ctx.fill();
+  ctx.fillStyle = "#f5f1e8";
+  rk(kafaX-13, kafaY-13, 26, 26, 11); ctx.fill();
+  ctx.fillStyle = "#4ade9b";
+  rk(kafaX-13, kafaY-15, 26, 9, 4.5); ctx.fill();
+  ctx.fillStyle = "#38bdf8";
+  rk(kafaX-15, kafaY-8, 30, 3.5, 1.75); ctx.fill();
+
+  ctx.fillStyle = "#0b0e1a";
+  ctx.beginPath(); ctx.arc(kafaX-4.5, kafaY-1, 1.9, 0, 7); ctx.fill();
+  ctx.beginPath(); ctx.arc(kafaX+4.5, kafaY-1, 1.9, 0, 7); ctx.fill();
+  ctx.strokeStyle = "#0b0e1a"; ctx.lineWidth = 1.6;
+  ctx.beginPath(); ctx.arc(kafaX, kafaY+3, 4.5, 0.3, Math.PI-0.3); ctx.stroke();
+  ctx.fillStyle = "#ff4d6d";
+  ctx.beginPath(); ctx.arc(kafaX, kafaY+3, 3.2, 0, 7); ctx.fill();
+
+  ctx.restore();
+}
+
+function engelCiz(o){
+  if(o.tip === "kutu"){
+    ctx.fillStyle = "#00000033"; rk(o.x+2,o.y+4,o.w,o.h,8); ctx.fill();
+    ctx.fillStyle = "#f5f1e8"; rk(o.x,o.y,o.w,o.h,8); ctx.fill();
+    ctx.fillStyle = "#ff4d6d"; rk(o.x,o.y,o.w,5,2.5); ctx.fill();
+    ctx.fillStyle = "#8a93b0";
+    ctx.fillRect(o.x+6, o.y+o.h-20, o.w-12, 3);
+    ctx.fillRect(o.x+6, o.y+o.h-13, o.w-18, 3);
+    ctx.fillStyle = "#0b0e1a";
+    ctx.font = "600 10px -apple-system,Segoe UI,Roboto,sans-serif";
+    ctx.fillText(o.e.slice(0, Math.max(2, Math.floor(o.w/6.5))), o.x+6, o.y+19);
+  } else {
+    const kanat = Math.sin(o.k)*9;
+    ctx.fillStyle = "#38bdf8";
+    ctx.beginPath(); ctx.ellipse(o.x+22,o.y+16,20,12,0,0,7); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(o.x+18,o.y+11);
+    ctx.quadraticCurveTo(o.x+4,o.y+8-kanat,o.x+26,o.y+20); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = "#ffc145";
+    ctx.beginPath(); ctx.moveTo(o.x+40,o.y+13); ctx.lineTo(o.x+50,o.y+16); ctx.lineTo(o.x+40,o.y+19); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = "#0b0e1a";
+    ctx.beginPath(); ctx.arc(o.x+34,o.y+12,2,0,7); ctx.fill();
+  }
+}
+
+function mermiCiz(m){
+  const y = m.y + Math.sin(m.sal)*3;
+  ctx.fillStyle = "#00000033"; rk(m.x+2,y+4,m.w,m.h,17); ctx.fill();
+  ctx.fillStyle = "#ffc145"; rk(m.x,y,m.w,m.h,17); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(m.x+18,y+m.h-3); ctx.lineTo(m.x+11,y+m.h+9); ctx.lineTo(m.x+30,y+m.h-3); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = "#0b0e1a";
+  ctx.font = "600 " + sf(14) + "px -apple-system,Segoe UI,Roboto,sans-serif";
+  ctx.textAlign = "center";
+  ctx.fillText(m.t, m.x+m.w/2, y+m.h/2+5);
+  ctx.textAlign = "left";
+}
+
+function bossCiz(){
+  if(!S.boss) return;
+  const b = S.boss, x = S.bossX;
+  const nefes = Math.sin(S.zaman*0.055)*4;
+  const agiz = konusuyor ? (5 + Math.abs(Math.sin(S.zaman*0.5))*13) : 4;
+
+  ctx.globalAlpha = 0.28; ctx.fillStyle = "#000";
+  ctx.beginPath(); ctx.ellipse(x+58, YER+4, 52, 8, 0, 0, 7); ctx.fill();
+  ctx.globalAlpha = 1;
+
+  ctx.fillStyle = b.renk;
+  rk(x+18, YER-96+nefes, 80, 96-nefes, 26); ctx.fill();
+  rk(x+16, YER-166+nefes, 84, 76, 26); ctx.fill();
+  ctx.fillStyle = "#0b0e1a";
+  rk(x+26, YER-156+nefes, 64, 56, 20); ctx.fill();
+  ctx.fillStyle = b.renk;
+  ctx.beginPath(); ctx.ellipse(x+45, YER-134+nefes, 7, 5, 0, 0, 7); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(x+71, YER-134+nefes, 7, 5, 0, 0, 7); ctx.fill();
+  ctx.fillStyle = "#f5f1e8";
+  rk(x+44, YER-120+nefes, 28, agiz, 4); ctx.fill();
+  ctx.fillStyle = "#38bdf8";
+  ctx.beginPath(); ctx.arc(x+98, YER-158+nefes, 12, 0, 7); ctx.fill();
+  ctx.strokeStyle = "#0b0e1a"; ctx.lineWidth = 2.6; ctx.lineCap="round"; ctx.lineJoin="round";
+  ctx.beginPath(); ctx.moveTo(x+93,YER-158+nefes); ctx.lineTo(x+97,YER-154+nefes); ctx.lineTo(x+104,YER-163+nefes); ctx.stroke();
+  ctx.fillStyle = "#0b0e1a"; rk(x, YER-62+nefes, 24, 40, 6); ctx.fill();
+  ctx.fillStyle = "#4ade9b"; rk(x+3, YER-58+nefes, 18, 32, 4); ctx.fill();
+
+  ctx.font = "600 " + sf(12) + "px -apple-system,Segoe UI,Roboto,sans-serif";
+  const tw = ctx.measureText(b.ad).width;
+  ctx.fillStyle = "#ffffff12"; rk(x+58-tw/2-10, YER+14, tw+20, 22, 11); ctx.fill();
+  ctx.fillStyle = "#e9ecf6"; ctx.textAlign = "center";
+  ctx.fillText(b.ad, x+58, YER+29); ctx.textAlign = "left";
+
+  if(S.balon){
+    ctx.font = sf(14) + "px -apple-system,Segoe UI,Roboto,sans-serif";
+    const ic = Math.min(mobil ? W-72 : 300, W-72);
+    const satir = sar(S.balon, ic);
+    const bw = ic + 32, bh = satir.length*20 + 24;
+    const bx = Math.min(Math.max(16, x-bw+60), W-bw-16);
+    const by = Math.max(mobil ? 74 : 62, YER-206-bh);
+    ctx.fillStyle = "#00000044"; rk(bx+2,by+4,bw,bh,16); ctx.fill();
+    ctx.fillStyle = "#f5f1e8"; rk(bx,by,bw,bh,16); ctx.fill();
+    ctx.beginPath();
+    ctx.moveTo(bx+bw-46, by+bh-2); ctx.lineTo(bx+bw-4, by+bh+20); ctx.lineTo(bx+bw-20, by+bh-2);
+    ctx.closePath(); ctx.fill();
+    ctx.fillStyle = "#141a2e";
+    for(let i=0;i<satir.length;i++) ctx.fillText(satir[i], bx+16, by+28+i*20);
+  }
+}
+
+function pill(x,y,w,h){ ctx.fillStyle="#ffffff0f"; rk(x,y,w,h,h/2); ctx.fill(); }
+
+function hud(){
+  const pad = mobil ? 14 : 24;
+
+  ctx.font = "600 " + sf(13) + "px -apple-system,Segoe UI,Roboto,sans-serif";
+  const s = "SKOR " + String(Math.floor(S.skor)).padStart(5,"0");
+  const sw = ctx.measureText(s).width;
+  pill(W-pad-sw-22, 14, sw+22, 28);
+  ctx.fillStyle = "#e9ecf6"; ctx.fillText(s, W-pad-sw-11, 33);
+
+  const b = "BÖLÜM " + S.bolum + "/5";
+  const bw = ctx.measureText(b).width;
+  pill(pad, 14, bw+22, 28);
+  ctx.fillStyle = "#e9ecf6"; ctx.fillText(b, pad+11, 33);
+
+  for(let i=0;i<4;i++){
+    ctx.beginPath(); ctx.arc(pad+8 + i*20, 58, 6.5, 0, 7);
+    ctx.fillStyle = i < S.can ? "#ff4d6d" : "#ffffff1a"; ctx.fill();
+  }
+
+  ctx.font = sf(11) + "px -apple-system,Segoe UI,Roboto,sans-serif";
+  ctx.fillStyle = "#8a93b0"; ctx.textAlign = "right";
+  ctx.fillText("en iyi " + String(enIyi).padStart(5,"0"), W-pad, 58);
+  ctx.textAlign = "left";
+
+  if(S.mod === "kos"){
+    const uzunluk = 460 + S.bolum*70;
+    const o = Math.max(0, Math.min(1, 1 - (S.hedef - S.skor)/uzunluk));
+    const gw = mobil ? 150 : 220, gx = (W-gw)/2;
+    ctx.fillStyle = "#ffffff12"; rk(gx, 22, gw, 6, 3); ctx.fill();
+    ctx.fillStyle = "#4ade9b"; rk(gx, 22, gw*o, 6, 3); ctx.fill();
+    ctx.font = sf(11) + "px -apple-system,Segoe UI,Roboto,sans-serif";
+    ctx.fillStyle = "#8a93b0"; ctx.textAlign = "center";
+    ctx.fillText("boss'a kalan", W/2, 44); ctx.textAlign = "left";
+  }
+
+  if(S.mod === "boss" || S.mod === "bossGiris"){
+    const gw = mobil ? 190 : 300, gx = (W-gw)/2;
+    ctx.fillStyle = "#ffffff12"; rk(gx, 20, gw, 10, 5); ctx.fill();
+    ctx.fillStyle = S.boss ? S.boss.renk : "#fff";
+    rk(gx, 20, gw*Math.max(0,S.bossCan/S.bossMax), 10, 5); ctx.fill();
+
+    // kaçtığın kelimeler cümleyi kuruyor
+    ctx.font = sf(12) + "px -apple-system,Segoe UI,Roboto,sans-serif";
+    ctx.textAlign = "center";
+    if(S.toplanan.length){
+      let metin = S.toplanan.join(" ");
+      while(ctx.measureText(metin).width > W-80 && metin.indexOf(" ") > -1){
+        metin = "…" + metin.slice(metin.indexOf(" ", metin[0]==="…" ? 1 : 0) + 1);
+      }
+      ctx.fillStyle = "#ffc145"; ctx.fillText(metin, W/2, 48);
+    } else {
+      ctx.fillStyle = "#8a93b0"; ctx.fillText("kelimeleri geçir, cümleyi topla", W/2, 48);
+    }
+    ctx.textAlign = "left";
+  }
+
+  if(S.notT > 0 && S.not){
+    ctx.globalAlpha = Math.min(1, S.notT/45);
+    ctx.font = "650 " + sf(mobil?17:22) + "px -apple-system,Segoe UI,Roboto,sans-serif";
+    const tw = ctx.measureText(S.not).width;
+    const y = mobil ? 108 : 96;
+    ctx.fillStyle = "#0b0e1acc"; rk(W/2-tw/2-16, y, tw+32, 40, 20); ctx.fill();
+    ctx.fillStyle = "#ffc145"; ctx.textAlign = "center";
+    ctx.fillText(S.not, W/2, y+27);
+    ctx.textAlign = "left"; ctx.globalAlpha = 1;
+  }
+
+  // mobil kontrol ipuçları
+  if(mobil && (S.mod === "kos" || S.mod === "boss" || S.mod === "bossGiris")){
+    ctx.globalAlpha = 0.16;
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "600 12px -apple-system,Segoe UI,Roboto,sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText("EĞİL", W*0.25, H-12);
+    ctx.fillText("ZIPLA", W*0.75, H-12);
+    ctx.fillRect(W/2-0.5, H-26, 1, 18);
+    ctx.textAlign = "left"; ctx.globalAlpha = 1;
+  }
+}
+
+function perde(baslik, alt, alt2){
+  ctx.fillStyle = "#0b0e1ae0"; ctx.fillRect(0,0,W,H);
+  const kw = Math.min(520, W-40), kh = mobil ? 190 : 168;
+  const kx = (W-kw)/2, ky = (H-kh)/2;
+  ctx.fillStyle = "#161d3a"; rk(kx,ky,kw,kh,20); ctx.fill();
+  ctx.strokeStyle = "#2a3260"; ctx.lineWidth = 1; rk(kx,ky,kw,kh,20); ctx.stroke();
+  ctx.textAlign = "center";
+  ctx.font = "650 " + sf(mobil?23:28) + "px -apple-system,Segoe UI,Roboto,sans-serif";
+  ctx.fillStyle = "#e9ecf6"; ctx.fillText(baslik, W/2, ky+52);
+  ctx.font = sf(14) + "px -apple-system,Segoe UI,Roboto,sans-serif";
+  ctx.fillStyle = "#aab3d6";
+  const s1 = sar(alt, kw-48);
+  for(let i=0;i<s1.length;i++) ctx.fillText(s1[i], W/2, ky+86+i*20);
+  if(alt2){
+    ctx.fillStyle = "#8a93b0";
+    const s2 = sar(alt2, kw-48);
+    for(let i=0;i<s2.length;i++) ctx.fillText(s2[i], W/2, ky+86+s1.length*20+10+i*20);
+  }
+  ctx.textAlign = "left";
+}
+
+function ciz(){
+  ctx.save();
+  if(S.sarsinti > 0) ctx.translate((Math.random()-0.5)*S.sarsinti, (Math.random()-0.5)*S.sarsinti);
+  arkaPlan(); zemin();
+  for(let i=0;i<S.engeller.length;i++) engelCiz(S.engeller[i]);
+  if(S.mod==="boss"||S.mod==="bossGiris"||S.mod==="bolumBitti") bossCiz();
+  for(let i=0;i<S.mermiler.length;i++) mermiCiz(S.mermiler[i]);
+  palyaco();
+  ctx.restore();
+
+  if(S.flash > 0){ ctx.fillStyle = "rgba(255,255,255,"+(S.flash/45)+")"; ctx.fillRect(0,0,W,H); }
+  hud();
+
+  const basla = mobil ? "Başlamak için ekrana dokun" : "Başlamak için boşluğa bas";
+  const tekrar = mobil ? "Yeniden başlamak için ekrana dokun" : "Boşluk ile yeniden başla";
+  if(S.mod === "menu") perde("Palyaço Koşusu", "Zıpla, eğil, boss'un cümlesini topla.", basla);
+  else if(S.mod === "oyunBitti") perde("Timeline seni yendi", "Skor " + Math.floor(S.skor) + " · Bölüm " + S.bolum, tekrar);
+  else if(S.mod === "kazandi") perde("Timeline temiz", "Beş meme de sustu. Skor " + Math.floor(S.skor), tekrar);
+  else if(S.duraklat) perde("Duraklatıldı", "Devam etmek için P'ye bas", "");
+}
+
+/* ============ döngü ============ */
+let son = performance.now();
+function dongu(t){
+  let dt = (t-son)/16.667; son = t;
+  if(dt > 3) dt = 3;
+  try{
+    if(!S.duraklat) guncelle(dt);
+    ciz();
+  }catch(hata){
+    if(!window.__hataBildirildi){ window.__hataBildirildi = true; console.error(hata); }
+  }
+  requestAnimationFrame(dongu);
+}
+
+S = {}; duzen(); sifirla(); duzen();
+requestAnimationFrame(dongu);
+})();
+</script>
+</body>
+</html>
